@@ -23,14 +23,30 @@ from data import EMOTIONS, IMAGES, MODELS, list_files, random_split, speaker_spl
 from features import extract_mfcc
 from model import EmotionCNN
 
-EPOCHS = 50
-PATIENCE = 8
+EPOCHS = 20
+PATIENCE = 5
 BATCH_SIZE = 64
 
 
 def load_features(paths):
-    print(f"Extracting MFCCs from {len(paths)} files...")
-    return np.stack([extract_mfcc(path) for path in paths])
+    cache = MODELS / "features.npz"
+    names = np.array([path.name for path in paths])
+    if cache.exists():
+        saved = np.load(cache)
+        if np.array_equal(saved["names"], names):
+            print("Loaded saved MFCCs")
+            return saved["X"]
+
+    features = []
+    for number, path in enumerate(paths, 1):
+        features.append(extract_mfcc(path))
+        if number % 500 == 0 or number == len(paths):
+            print(f"MFCCs: {number}/{len(paths)}", flush=True)
+
+    X = np.stack(features)
+    MODELS.mkdir(exist_ok=True)
+    np.savez(cache, X=X, names=names)
+    return X
 
 
 def baseline(X, y, train, test):
@@ -81,7 +97,7 @@ def train_cnn(X, y, train, valid):
             optimizer.step()
 
         score = f1_score(y[valid], predict(model, inputs[valid]), average="macro")
-        print(f"Epoch {epoch}: validation F1 {score:.3f}")
+        print(f"Epoch {epoch}/{EPOCHS}: validation F1 {score:.3f}", flush=True)
 
         if score > best_score:
             best_score, waited = score, 0
@@ -104,19 +120,22 @@ def report(name, y_true, y_pred):
 def main():
     paths, y, speakers = list_files()
     X = load_features(paths)
-    results = []
 
-    for split_name, split in [
-        ("random split", random_split(y)),
-        ("speaker split", speaker_split(speakers)),
-    ]:
-        train, valid, test = split
-        print(f"\n--- {split_name} ---")
-        base_pred = baseline(X, y, train, test)
-        model, inputs, mean, std = train_cnn(X, y, train, valid)
-        cnn_pred = predict(model, inputs[test]).numpy()
-        results.append((f"Baseline, {split_name}", y[test], base_pred))
-        results.append((f"CNN, {split_name}", y[test], cnn_pred))
+    random_train, _, random_test = random_split(y)
+    train, valid, test = speaker_split(speakers)
+
+    print("\nTraining CNN...")
+    model, inputs, mean, std = train_cnn(X, y, train, valid)
+
+    results = [
+        (
+            "Baseline, random split",
+            y[random_test],
+            baseline(X, y, random_train, random_test),
+        ),
+        ("Baseline, speaker split", y[test], baseline(X, y, train, test)),
+        ("CNN, speaker split", y[test], predict(model, inputs[test]).numpy()),
+    ]
 
     print("\nTest speakers:", sorted(set(speakers[test].tolist())))
     print("\n=== Test results ===")
